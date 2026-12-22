@@ -18,6 +18,18 @@ FRIDAY runs as a single desktop application combining a live voice session with 
 
 ---
 
+## Screenshots
+
+| AI Orb Workspace (`SPEAKING`) | Holographic Avatar & Notes (`LISTENING`) |
+| :---: | :---: |
+| ![FRIDAY AI Orb Workspace](docs/screenshots/main-orb.png) | ![FRIDAY Holographic Avatar and Notes](docs/screenshots/face-hud.png) |
+
+| 3D Reactor Core & Tasks (`THINKING`) | Live Theme Customization (Electric Purple) |
+| :---: | :---: |
+| ![FRIDAY 3D Reactor Core](docs/screenshots/reactor-core.png) | ![FRIDAY Theme Customizer](docs/screenshots/customize-theme.png) |
+
+---
+
 ## Capabilities
 
 | Area | Features |
