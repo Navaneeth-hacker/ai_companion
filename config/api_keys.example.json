@@ -1,0 +1,11 @@
+{
+    "os_system": "linux",
+    "local_only": false,
+    "gemini_api_key": "",
+    "voice_name": "Charon",
+    "assistant_name": "FRIDAY",
+    "user_name": "",
+    "ui_color": "#00d4ff",
+    "hud_style": "face",
+    "providers": {}
+}
