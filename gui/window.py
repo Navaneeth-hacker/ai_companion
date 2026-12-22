@@ -92,6 +92,9 @@ from gui.style import DISPLAY_CSS, btn_css, hud_font, px_font, scroll_css
 from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, IconButton,
                          PanelText, RingGauge, RoutineRow, Sparkline, StateChip, StatusStrip,
                          TaskRow)
+from gui.chat import ChatPanel
+from gui.sidebar_panels import ActiveMemoryCard, NotesPanel, PersonalityPanel
+from gui.store import load_chats, new_chat, save_chats, get_personality_info
 
 
 class MainWindow(QMainWindow):
@@ -349,29 +352,82 @@ class MainWindow(QMainWindow):
 
         # Stack: 0 = animated HUD, 1 = live camera, 2 = video
         self._hud_cam_stack = QStackedWidget()
+        self._hud_cam_stack.setMinimumHeight(210)
         self._hud_cam_stack.addWidget(self.hud)
         self._hud_cam_stack.addWidget(_cam_cont)
         self._hud_cam_stack.addWidget(self._video_cont)
 
+        # Quick HUD style pill switcher overlay in top-right corner of center HUD
+        self._hud_mode_bar = QWidget(self.hud)
+        self._hud_mode_bar.setStyleSheet("background: transparent;")
+        _hm_lay = QHBoxLayout(self._hud_mode_bar)
+        _hm_lay.setContentsMargins(0, 0, 0, 0)
+        _hm_lay.setSpacing(4)
+        self._hud_mode_btns: dict[str, QPushButton] = {}
+        for _mode, _mlbl in (("orb", "ORB"), ("face", "FACE"), ("core", "CORE")):
+            _mb = QPushButton(_mlbl)
+            _mb.setCheckable(True)
+            _mb.setFixedHeight(22)
+            _mb.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.0))
+            _mb.setCursor(Qt.CursorShape.PointingHandCursor)
+            _mb.setStyleSheet(btn_css("pill", align="center"))
+            _mb.clicked.connect(lambda _=False, m=_mode: self._set_hud_style(m))
+            self._hud_mode_btns[_mode] = _mb
+            _hm_lay.addWidget(_mb)
+        self._hud_mode_bar.adjustSize()
+        self._hud_mode_bar.move(14, 10)
+        self._refresh_hud_mode_pills()
+
+        # Center chat workspace (glassmorphism bubbles, Markdown, Copy, Regenerate)
+        self._chats: list[dict] = load_chats()
+        self._active_chat_id: str = ""
+        self._chat_panel = HoloPanel("CONVERSATION", "LIVE")
+        self._log = ChatPanel()
+        self._log.regenerate_requested.connect(self._on_regenerate)
+        self._log.message_recorded.connect(self._on_chat_message_recorded)
+        self._chat_panel.body.addWidget(self._log, 1)
+
+        # Upgrade input bar container at bottom of center column
+        self._input_dock = self._build_input_dock()
+
+        _center_wrap = QWidget()
+        _center_wrap.setStyleSheet("background: transparent;")
+        _center_v = QVBoxLayout(_center_wrap)
+        _center_v.setContentsMargins(0, 0, 0, 0)
+        _center_v.setSpacing(8)
+
         self._center_split = QSplitter(Qt.Orientation.Vertical)
-        self._center_split.setHandleWidth(10)
+        self._center_split.setHandleWidth(6)
         self._center_split.setStyleSheet(f"""
             QSplitter::handle {{ background: transparent; }}
-            QSplitter::handle:hover {{ background: {C.PRI_GHO}; }}
+            QSplitter::handle:hover {{ background: {C.PRI_GHO}; border-radius: 3px; }}
         """)
         self._center_split.addWidget(self._hud_cam_stack)
+        self._center_split.addWidget(self._chat_panel)
         self._center_split.addWidget(self._content_panel)
         self._center_split.addWidget(self._quiz_panel)
-        self._center_split.setStretchFactor(0, 3)
-        self._center_split.setStretchFactor(1, 1)
+        self._center_split.setStretchFactor(0, 4)
+        self._center_split.setStretchFactor(1, 5)
+        self._center_split.setStretchFactor(2, 2)
         self._center_split.setCollapsible(0, False)
-        body.addWidget(self._center_split, stretch=5)
+        self._center_split.setCollapsible(1, False)
+        self._center_split.setSizes([270, 340, 0, 0])
+
+        _center_v.addWidget(self._center_split, 1)
+        _center_v.addWidget(self._input_dock, 0)
+        body.addWidget(_center_wrap, stretch=5)
 
         self._right_panel = self._build_right_panel()
         body.addWidget(self._right_panel, stretch=0)
 
         root.addLayout(body, stretch=1)
         root.addWidget(self._build_footer())
+
+        # Ensure an active conversation exists and populate history list
+        if self._chats:
+            self._select_chat(self._chats[0]["id"])
+        else:
+            self._start_new_chat()
 
         # Quick-access drawer (floating overlay, built after central widget layout is done)
         self._quick_drawer = self._build_quick_drawer()
@@ -437,6 +493,10 @@ class MainWindow(QMainWindow):
         sc_full.activated.connect(self._toggle_fullscreen)
         sc_intr = QShortcut(QKeySequence("Escape"), self)
         sc_intr.activated.connect(self._do_interrupt)
+        sc_new = QShortcut(QKeySequence("Ctrl+N"), self)
+        sc_new.activated.connect(self._start_new_chat)
+        sc_focus = QShortcut(QKeySequence("Ctrl+K"), self)
+        sc_focus.activated.connect(lambda: self._input.setFocus())
 
     def _show_camera_frame(self, img_bytes: bytes):
         """Slot — display camera preview overlay (main thread)."""
@@ -1137,7 +1197,7 @@ class MainWindow(QMainWindow):
         self._fit_side_columns()
         cw = self.centralWidget()
         if self._overlay and self._overlay.isVisible():
-            ow, oh = 460, 390
+            ow, oh = 460, 440
             self._overlay.setGeometry(
                 (cw.width()  - ow) // 2,
                 (cw.height() - oh) // 2,
@@ -1288,18 +1348,14 @@ class MainWindow(QMainWindow):
                 if display.replace(".", "") == "JARVIS" else "Personal AI Assistant")
 
     def _fit_side_columns(self) -> None:
-        """Side columns grow with the window, within limits, so the centre keeps
-        the space a larger window was opened for."""
+        """Responsive sidebars that keep the center orb + chat generous."""
         W = self.width()
         if hasattr(self, "_left_panel"):
-            self._left_panel.setFixedWidth(max(190, min(250, int(W * 0.19))))
+            self._left_panel.setFixedWidth(max(216, min(268, int(W * 0.19))))
         if hasattr(self, "_right_panel"):
-            self._right_panel.setFixedWidth(max(290, min(400, int(W * 0.27))))
-        # The network graph is the first thing to give up its space: below this
-        # height the gauges and the task list need it more, and the rate itself
-        # is still in STATUS.
+            self._right_panel.setFixedWidth(max(256, min(320, int(W * 0.22))))
         if hasattr(self, "_net_panel"):
-            self._net_panel.setVisible(self.height() >= 820)
+            self._net_panel.setVisible(self.height() >= 760)
 
     def _refresh_identity_rows(self) -> None:
         """Engine and voice, read from config — on start and whenever they change."""
@@ -1327,48 +1383,107 @@ class MainWindow(QMainWindow):
         ])
 
     def _build_left_panel(self) -> QWidget:
+        """Left Sidebar: profile card, new chat, history, notes, tasks, memory & settings."""
+        from PyQt6.QtWidgets import QListWidget
         w = QWidget()
         w.setStyleSheet("background: transparent;")
-        w.setFixedWidth(200)
+        w.setFixedWidth(236)
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
-        sysp = HoloPanel("SYSTEMS", "LIVE")
-        grid_w = QWidget()
-        grid_w.setStyleSheet("background: transparent;")
-        grid = QGridLayout(grid_w)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(2)
-        self._g_cpu = RingGauge("CPU")
-        self._g_mem = RingGauge("MEMORY")
-        self._g_gpu = RingGauge("GPU")
-        self._g_tmp = RingGauge("TEMP")
-        for i, g in enumerate((self._g_cpu, self._g_mem, self._g_gpu, self._g_tmp)):
-            grid.addWidget(g, i // 2, i % 2)
-        sysp.body.addWidget(grid_w)
-        lay.addWidget(sysp)
+        # Companion profile card
+        profile = HoloPanel("", "")
+        p_row = QHBoxLayout()
+        p_row.setSpacing(8)
+        mini = ArcLogo()
+        mini.setFixedSize(32, 32)
+        p_row.addWidget(mini)
+        p_txt = QVBoxLayout()
+        p_txt.setSpacing(1)
+        self._profile_name_lbl = QLabel(self._assistant_name.upper())
+        self._profile_name_lbl.setFont(px_font(12, QFont.Weight.Bold, spacing=1.6))
+        self._profile_name_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
+        p_txt.addWidget(self._profile_name_lbl)
+        self._profile_mood_lbl = QLabel("Friendly · Online")
+        self._profile_mood_lbl.setFont(px_font(9.5))
+        self._profile_mood_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        p_txt.addWidget(self._profile_mood_lbl)
+        p_row.addLayout(p_txt, 1)
+        profile.body.addLayout(p_row)
 
-        self._net_panel = HoloPanel("NETWORK", "--")
-        self._net_spark = Sparkline(samples=60, floor=0.25)
-        self._net_panel.body.addWidget(self._net_spark)
-        lay.addWidget(self._net_panel)
+        new_btn = QPushButton("＋  New Conversation")
+        new_btn.setFixedHeight(30)
+        new_btn.setFont(px_font(11, QFont.Weight.DemiBold))
+        new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        new_btn.setStyleSheet(btn_css("primary", align="center", radius=10))
+        new_btn.setToolTip("Start a new chat  [Ctrl+N]")
+        new_btn.clicked.connect(self._start_new_chat)
+        profile.body.addWidget(new_btn)
+        lay.addWidget(profile)
 
-        stp = HoloPanel("STATUS", "")
-        os_name = {"Windows": "WINDOWS", "Darwin": "MACOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
-        self._row_uptime = DataRow("UPTIME", "--:--", "GREEN")
-        self._row_proc = DataRow("PROCESSES", "--")
-        self._row_net = DataRow("NETWORK", "--")
-        self._row_os = DataRow("PLATFORM", os_name)
-        self._row_engine = DataRow("ENGINE", "--", "PRI")
-        self._row_voice = DataRow("VOICE", "--")
-        for row in (self._row_uptime, self._row_proc, self._row_net, self._row_os,
-                    self._row_engine, self._row_voice):
-            stp.body.addWidget(row)
-        lay.addWidget(stp)
+        # Navigation tabs: CHATS | NOTES | TASKS
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(4)
+        self._left_nav_btns: list[QPushButton] = []
+        for idx, label in enumerate(("CHATS", "NOTES", "TASKS")):
+            nb = QPushButton(label)
+            nb.setCheckable(True)
+            nb.setFixedHeight(25)
+            nb.setFont(px_font(9.5, QFont.Weight.DemiBold, spacing=1.0))
+            nb.setCursor(Qt.CursorShape.PointingHandCursor)
+            nb.setStyleSheet(btn_css("pill", align="center"))
+            nb.clicked.connect(lambda _=False, i=idx: self._switch_left_tab(i))
+            self._left_nav_btns.append(nb)
+            nav_row.addWidget(nb, 1)
+        lay.addLayout(nav_row)
 
-        # Background tasks (core/tasks). Read from the engine every two seconds —
-        # an in-memory list, no disk — and hidden rows cost nothing to paint.
+        self._left_stack = QStackedWidget()
+        self._left_stack.setStyleSheet("background: transparent;")
+
+        # Page 0: Conversation History
+        chats_panel = HoloPanel("HISTORY", "")
+        self._chat_list = QListWidget()
+        self._chat_list.setFont(px_font(11))
+        self._chat_list.setStyleSheet(f"""
+            QListWidget {{
+                background: transparent; color: {C.TEXT};
+                border: none; padding: 0;
+            }}
+            QListWidget::item {{
+                padding: 7px 8px; border-radius: 8px; margin-bottom: 3px;
+                background: {C.PANEL}; border: 1px solid {C.BORDER};
+            }}
+            QListWidget::item:selected {{
+                background: {C.PRI_GHO}; color: {C.WHITE};
+                border: 1px solid {C.PRI_DIM};
+            }}
+            QListWidget::item:hover {{
+                background: {C.PANEL_HI}; border: 1px solid {C.BORDER_B};
+            }}
+        """ + scroll_css())
+        self._chat_list.itemClicked.connect(self._on_chat_item_clicked)
+        chats_panel.body.addWidget(self._chat_list, 1)
+
+        del_chat_btn = QPushButton("Delete Selected Chat")
+        del_chat_btn.setFixedHeight(24)
+        del_chat_btn.setFont(px_font(10))
+        del_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        del_chat_btn.setStyleSheet(btn_css("danger", align="center", radius=8))
+        del_chat_btn.clicked.connect(self._delete_active_chat)
+        chats_panel.body.addWidget(del_chat_btn)
+        self._left_stack.addWidget(chats_panel)
+
+        # Page 1: Personal Notes
+        notes_panel = HoloPanel("NOTES", "LOCAL")
+        self._notes_panel = NotesPanel()
+        self._notes_panel.note_saved.connect(
+            lambda title: self._log.append_log(f"SYS: Note saved — {title}")
+        )
+        notes_panel.body.addWidget(self._notes_panel, 1)
+        self._left_stack.addWidget(notes_panel)
+
+        # Page 2: Tasks & Routines
         self._tasks_panel = HoloPanel("TASKS", "")
         rows_box = QWidget()
         rows_box.setStyleSheet("background: transparent;")
@@ -1388,9 +1503,6 @@ class MainWindow(QMainWindow):
         self._tasks_empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         rows_lay.addWidget(self._tasks_empty)
         rows_lay.addStretch()
-        # Scrolls rather than grows: the column must fit an 580-pixel-high
-        # window, and a task list that pushes the gauges into each other is
-        # worse than one that scrolls.
         scroll = QScrollArea()
         scroll.setWidget(rows_box)
         scroll.setWidgetResizable(True)
@@ -1400,10 +1512,6 @@ class MainWindow(QMainWindow):
         scroll.viewport().setStyleSheet("background: transparent;")
         scroll.setMinimumHeight(24)
 
-        # Routines (core/routines) share the panel, switched from its header: the
-        # column has no room for another panel, and both lists answer the same
-        # question — what is the assistant doing without being asked.
-        from PyQt6.QtWidgets import QStackedWidget
         r_box = QWidget()
         r_box.setStyleSheet("background: transparent;")
         r_lay = QVBoxLayout(r_box)
@@ -1417,8 +1525,7 @@ class MainWindow(QMainWindow):
             row.hide()
             r_lay.addWidget(row)
             self._routine_rows.append(row)
-        self._routines_empty = QLabel("No routines yet. Ask for one by voice — "
-                                      "\"every weekday at 08:30, tell me the weather\".")
+        self._routines_empty = QLabel("No routines yet. Ask by voice to schedule one.")
         self._routines_empty.setFont(px_font(10))
         self._routines_empty.setWordWrap(True)
         self._routines_empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
@@ -1440,18 +1547,41 @@ class MainWindow(QMainWindow):
         self._tasks_panel.body.addWidget(self._tasks_stack)
 
         self._panel_switch = QPushButton("ROUTINES")
-        self._panel_switch.setFixedSize(76, 20)
+        self._panel_switch.setFixedSize(72, 20)
         self._panel_switch.setFont(px_font(9, QFont.Weight.DemiBold))
         self._panel_switch.setCursor(Qt.CursorShape.PointingHandCursor)
         self._panel_switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._panel_switch.setStyleSheet(btn_css("dim", align="center"))
+        self._panel_switch.setStyleSheet(btn_css("dim", align="center", radius=6))
         self._panel_switch.clicked.connect(self._flip_tasks_panel)
         self._tasks_panel.add_header_widget(self._panel_switch)
-        lay.addWidget(self._tasks_panel, stretch=1)
+        self._left_stack.addWidget(self._tasks_panel)
+
+        lay.addWidget(self._left_stack, 1)
+        self._switch_left_tab(0)
+
+        # Bottom pinned shortcuts: Memory & Settings
+        foot_row = QHBoxLayout()
+        foot_row.setSpacing(6)
+        mem_btn = QPushButton("🧠 Memory")
+        mem_btn.setFixedHeight(30)
+        mem_btn.setFont(px_font(10.5, QFont.Weight.DemiBold))
+        mem_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        mem_btn.setStyleSheet(btn_css("purple", align="center", radius=9))
+        mem_btn.clicked.connect(self._open_memory_panel)
+        foot_row.addWidget(mem_btn, 1)
+
+        cfg_btn = QPushButton("⚙ Settings")
+        cfg_btn.setFixedHeight(30)
+        cfg_btn.setFont(px_font(10.5, QFont.Weight.DemiBold))
+        cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cfg_btn.setStyleSheet(btn_css("dim", align="center", radius=9))
+        cfg_btn.clicked.connect(self._open_customize)
+        foot_row.addWidget(cfg_btn, 1)
+        lay.addLayout(foot_row)
+
         self._tasks_tmr = QTimer(self)
         self._tasks_tmr.timeout.connect(self._refresh_tasks)
         self._tasks_tmr.start(2000)
-        self._refresh_identity_rows()
         return w
 
     def _flip_tasks_panel(self) -> None:
@@ -1581,46 +1711,265 @@ class MainWindow(QMainWindow):
             body = head + "\n\n" + "\n".join(lines)
         self._show_content("BACKGROUND TASK", body[:4000])
 
-    def _build_right_panel(self) -> QWidget:
-        w = QWidget()
-        w.setStyleSheet("background: transparent;")
-        w.setFixedWidth(300)
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+    def _switch_left_tab(self, idx: int) -> None:
+        self._left_stack.setCurrentIndex(idx)
+        for i, b in enumerate(self._left_nav_btns):
+            b.setChecked(i == idx)
 
-        comm = HoloPanel("COMMUNICATIONS", "LOG")
-        self._log = LogWidget()
-        comm.body.addWidget(self._log)
-        lay.addWidget(comm, stretch=1)
+    def _start_new_chat(self) -> None:
+        chat = new_chat("New Conversation")
+        self._chats.insert(0, chat)
+        save_chats(self._chats)
+        self._active_chat_id = chat["id"]
+        if hasattr(self, "_log"):
+            self._log.clear_chat()
+        self._refresh_chat_list()
+        self._switch_left_tab(0)
 
-        cmd = HoloPanel("COMMAND", "INPUT")
+    def _refresh_chat_list(self) -> None:
+        from PyQt6.QtWidgets import QListWidgetItem
+        if not hasattr(self, "_chat_list"):
+            return
+        self._chat_list.clear()
+        for c in self._chats:
+            title = c.get("title") or "Conversation"
+            n_msg = len(c.get("messages") or [])
+            item = QListWidgetItem(f"{title}\n{n_msg} msgs")
+            item.setData(Qt.ItemDataRole.UserRole, c["id"])
+            self._chat_list.addItem(item)
+            if c["id"] == self._active_chat_id:
+                self._chat_list.setCurrentItem(item)
+
+    def _on_chat_item_clicked(self, item) -> None:
+        cid = item.data(Qt.ItemDataRole.UserRole)
+        if cid:
+            self._select_chat(cid)
+
+    def _select_chat(self, cid: str) -> None:
+        for c in self._chats:
+            if c["id"] == cid:
+                self._active_chat_id = cid
+                if hasattr(self, "_log"):
+                    self._log.load_messages(c.get("messages") or [])
+                self._refresh_chat_list()
+                break
+
+    def _delete_active_chat(self) -> None:
+        if not self._active_chat_id:
+            return
+        self._chats = [c for c in self._chats if c["id"] != self._active_chat_id]
+        save_chats(self._chats)
+        if self._chats:
+            self._select_chat(self._chats[0]["id"])
+        else:
+            self._start_new_chat()
+
+    def _on_chat_message_recorded(self, role: str, text: str, ts: str) -> None:
+        if not self._active_chat_id:
+            self._start_new_chat()
+        for c in self._chats:
+            if c["id"] == self._active_chat_id:
+                msgs = c.setdefault("messages", [])
+                msgs.append({"role": role, "text": text, "ts": ts})
+                if role == "user" and (c.get("title") in ("New Conversation", "", None)):
+                    c["title"] = text.strip()[:36] or "Conversation"
+                c["updated_at"] = time.time()
+                break
+        self._chats.sort(key=lambda x: float(x.get("updated_at") or 0), reverse=True)
+        save_chats(self._chats)
+        self._refresh_chat_list()
+
+    def _on_regenerate(self, prompt: str) -> None:
+        if not prompt or not self.on_text_command:
+            return
+        self._log.append_log("SYS: Regenerating response…")
+        self._log.set_thinking(True)
+        threading.Thread(target=self.on_text_command, args=(prompt,), daemon=True).start()
+
+    def _on_personality_changed(self, info: dict) -> None:
+        try:
+            from memory.config_manager import update_config
+            update_config(personality_mode=info.get("id", "friendly"),
+                          personality_prompt=info.get("prompt", ""))
+        except Exception:
+            pass
+        lbl = info.get("label", "Friendly")
+        mood = info.get("mood", "")
+        if hasattr(self, "_profile_mood_lbl"):
+            self._profile_mood_lbl.setText(f"{lbl} · {mood}")
+        self._log.append_log(f"SYS: Personality switched to {lbl} ({mood}).")
+        if self.on_text_command and info.get("prompt"):
+            note = (f"[SYSTEM_PERSONALITY_CHANGE] Adopt the '{lbl}' personality mode "
+                    f"({mood}). Style guidance: {info['prompt']} "
+                    f"Acknowledge briefly in one short sentence.")
+            threading.Thread(target=self.on_text_command, args=(note,), daemon=True).start()
+
+    def _pick_image_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Upload Image for FRIDAY", str(Path.home()),
+            "Images (*.png *.jpg *.jpeg *.webp *.gif *.bmp *.svg)"
+        )
+        if path:
+            self._drop_zone._set_file(path)
+
+    def _build_input_dock(self) -> QWidget:
+        """Rich glassmorphism input bar with attachments, image upload, mic & send."""
+        dock = QWidget()
+        dock.setStyleSheet("background: transparent;")
+        v = QVBoxLayout(dock)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+
+        # FileDropZone kept visible as compact attachment bar
         self._drop_zone = FileDropZone()
+        self._drop_zone.setFixedHeight(36)
         self._drop_zone.file_selected.connect(self._on_file_selected)
-        cmd.body.addWidget(self._drop_zone)
+        v.addWidget(self._drop_zone)
 
-        self._file_hint = QLabel("No file loaded")
+        self._file_hint = QLabel("")
         self._file_hint.setFont(px_font(10))
         self._file_hint.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         self._file_hint.setWordWrap(True)
-        cmd.body.addWidget(self._file_hint)
+        self._file_hint.hide()
+        v.addWidget(self._file_hint)
 
-        cmd.body.addWidget(self._build_input_row())
+        v.addWidget(self._build_input_row())
+        return dock
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self._mute_btn = IconButton("mic", 38, "MIC ACTIVE", "GREEN")
-        self._mute_btn.setToolTip("Mute or unmute the microphone  [F4]")
+    def _build_right_panel(self) -> QWidget:
+        """Right Sidebar: AI status, personality/mood, active memory, telemetry, voice & quick actions."""
+        outer = QWidget()
+        outer.setStyleSheet("background: transparent;")
+        outer.setFixedWidth(286)
+        outer_lay = QVBoxLayout(outer)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sa.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+        sa.viewport().setStyleSheet("background: transparent;")
+
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 2, 0)
+        lay.setSpacing(8)
+
+        # 1. AI Status
+        stp = HoloPanel("AI STATUS", "LIVE")
+        os_name = {"Windows": "WINDOWS", "Darwin": "MACOS", "Linux": "LINUX"}.get(_OS, _OS.upper())
+        self._row_engine = DataRow("ENGINE", "--", "PRI")
+        self._row_voice = DataRow("VOICE", "--")
+        self._row_os = DataRow("PLATFORM", os_name)
+        self._row_uptime = DataRow("UPTIME", "--:--", "GREEN")
+        self._row_proc = DataRow("PROCESSES", "--")
+        self._row_net = DataRow("NETWORK", "--")
+        for row in (self._row_engine, self._row_voice, self._row_os,
+                    self._row_uptime, self._row_proc, self._row_net):
+            stp.body.addWidget(row)
+        lay.addWidget(stp)
+
+        # 2. Personality & Mood
+        _cfg = _read_full_config()
+        pers_panel = HoloPanel("PERSONALITY", "MODE")
+        self._personality_panel = PersonalityPanel(
+            initial_id=str(_cfg.get("personality_mode", "friendly")),
+            custom_prompt=str(_cfg.get("personality_prompt", "")),
+        )
+        self._personality_panel.personality_changed.connect(self._on_personality_changed)
+        pers_panel.body.addWidget(self._personality_panel)
+        lay.addWidget(pers_panel)
+        if hasattr(self, "_profile_mood_lbl"):
+            pi = self._personality_panel.current_info()
+            self._profile_mood_lbl.setText(f"{pi['label']} · {pi['mood']}")
+
+        # 3. Active Memory
+        mem_panel = HoloPanel("ACTIVE MEMORY", "LOCAL")
+        self._active_mem = ActiveMemoryCard()
+        self._active_mem.manage_clicked.connect(self._open_memory_panel)
+        mem_panel.body.addWidget(self._active_mem)
+        lay.addWidget(mem_panel)
+
+        # 4. System Telemetry
+        sysp = HoloPanel("TELEMETRY", "LIVE")
+        grid_w = QWidget()
+        grid_w.setStyleSheet("background: transparent;")
+        grid = QGridLayout(grid_w)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(2)
+        self._g_cpu = RingGauge("CPU")
+        self._g_mem = RingGauge("RAM")
+        self._g_gpu = RingGauge("GPU")
+        self._g_tmp = RingGauge("TEMP")
+        for i, g in enumerate((self._g_cpu, self._g_mem, self._g_gpu, self._g_tmp)):
+            grid.addWidget(g, i // 2, i % 2)
+        sysp.body.addWidget(grid_w)
+        lay.addWidget(sysp)
+
+        self._net_panel = HoloPanel("NETWORK", "--")
+        self._net_spark = Sparkline(samples=60, floor=0.25)
+        self._net_panel.body.addWidget(self._net_spark)
+        lay.addWidget(self._net_panel)
+
+        # 5. Voice Controls
+        vc = HoloPanel("VOICE CONTROLS", "")
+        vrow = QHBoxLayout()
+        vrow.setSpacing(6)
+        self._mute_btn = IconButton("mic", 34, "MIC ACTIVE", "GREEN")
+        self._mute_btn.setToolTip("Mute or unmute microphone  [F4]")
         self._mute_btn.clicked.connect(self._toggle_mute)
         self._style_mute_btn()
-        row.addWidget(self._mute_btn, 1)
-        self._interrupt_btn = IconButton("stop", 38, "INTERRUPT", "MUTED_C")
-        self._interrupt_btn.setToolTip("Stop the assistant mid-sentence  [ESC]")
+        vrow.addWidget(self._mute_btn, 1)
+        self._interrupt_btn = IconButton("stop", 34, "STOP", "MUTED_C")
+        self._interrupt_btn.setToolTip("Interrupt assistant  [ESC]")
         self._interrupt_btn.clicked.connect(self._do_interrupt)
-        row.addWidget(self._interrupt_btn, 1)
-        cmd.body.addLayout(row)
-        lay.addWidget(cmd)
-        return w
+        vrow.addWidget(self._interrupt_btn, 1)
+        vc.body.addLayout(vrow)
+
+        aud_btn = QPushButton("🎧  Audio Devices")
+        aud_btn.setFixedHeight(26)
+        aud_btn.setFont(px_font(10.5, QFont.Weight.DemiBold))
+        aud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        aud_btn.setStyleSheet(btn_css("dim", align="center", radius=8))
+        aud_btn.clicked.connect(self._open_audio_devices)
+        vc.body.addWidget(aud_btn)
+        lay.addWidget(vc)
+
+        # 6. Quick Actions
+        qa = HoloPanel("QUICK ACTIONS", "")
+        qg = QGridLayout()
+        qg.setSpacing(5)
+        actions = (
+            ("Scan Screen", lambda: self._send_quick("scan the display")),
+            ("Providers",   self._open_providers),
+            ("Remote App",  self._open_remote),
+            ("Plugins",     self._open_plugin_manager),
+            ("New Note",    lambda: (self._switch_left_tab(1), self._notes_panel.new_note())),
+            ("Clear Chat",  lambda: self._log.clear_chat()),
+        )
+        for i, (label, slot) in enumerate(actions):
+            b = QPushButton(label)
+            b.setFixedHeight(26)
+            b.setFont(px_font(10, QFont.Weight.DemiBold))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(btn_css("choice" if i in (0, 1) else "dim", align="center", radius=8))
+            b.clicked.connect(slot)
+            qg.addWidget(b, i // 2, i % 2)
+        qa.body.addLayout(qg)
+        lay.addWidget(qa)
+
+        lay.addStretch(1)
+        sa.setWidget(w)
+        outer_lay.addWidget(sa)
+        self._refresh_identity_rows()
+        return outer
+
+    def _send_quick(self, command: str) -> None:
+        self._log.append_log(f"You: {command}")
+        if self.on_text_command:
+            threading.Thread(target=self.on_text_command, args=(command,), daemon=True).start()
 
     def _build_quick_drawer(self) -> QWidget:
         """Floating panel under the gear: the things you set once."""
@@ -1778,28 +2127,39 @@ class MainWindow(QMainWindow):
     def _build_input_row(self) -> QWidget:
         box = CommandFrame()
         row = QHBoxLayout(box)
-        row.setContentsMargins(12, 0, 4, 0)
+        row.setContentsMargins(8, 4, 6, 4)
         row.setSpacing(6)
-        prompt = QLabel("›")
-        prompt.setFont(px_font(20, QFont.Weight.Light))
-        prompt.setStyleSheet(f"color: {C.PRI}; background: transparent;")
-        row.addWidget(prompt)
+
+        attach = IconButton("attach", 34)
+        attach.setToolTip("Attach file or folder")
+        attach.clicked.connect(self._drop_zone._browse)
+        row.addWidget(attach)
+
+        img_btn = IconButton("image", 34, colour="PURPLE")
+        img_btn.setToolTip("Upload image")
+        img_btn.clicked.connect(self._pick_image_file)
+        row.addWidget(img_btn)
 
         self._input = QLineEdit()
-        self._input.setPlaceholderText("Type a command or question…")
+        self._input.setPlaceholderText("Message FRIDAY…  (Enter to send, Ctrl+K to focus)")
         self._input.setFont(px_font(13))
         self._input.setStyleSheet(f"""
             QLineEdit {{
                 background: transparent; color: {C.WHITE};
-                border: none; padding: 0;
+                border: none; padding: 2px 4px;
                 selection-background-color: {C.PRI_GHO};
             }}
         """)
         self._input.returnPressed.connect(self._send)
         row.addWidget(self._input, stretch=1)
 
-        send = IconButton("send", 32)
-        send.setToolTip("Send  [Enter]")
+        mic_quick = IconButton("mic", 34, colour="GREEN")
+        mic_quick.setToolTip("Toggle microphone  [F4]")
+        mic_quick.clicked.connect(self._toggle_mute)
+        row.addWidget(mic_quick)
+
+        send = IconButton("send", 36, colour="PRI")
+        send.setToolTip("Send message  [Enter]")
         send.clicked.connect(self._send)
         row.addWidget(send)
         return box
@@ -2265,7 +2625,7 @@ class MainWindow(QMainWindow):
     def _build_footer(self) -> QWidget:
         self._status_strip = StatusStrip()
         self._status_strip.set_right(
-            "F4 MUTE   ·   F11 FULLSCREEN   ·   ESC INTERRUPT   ·   BY FATIHMAKES")
+            "CTRL+N NEW   ·   CTRL+K FOCUS   ·   F4 MUTE   ·   F11 FULLSCREEN   ·   ESC STOP")
         self._refresh_status_strip()
         return self._status_strip
 
@@ -2279,6 +2639,7 @@ class MainWindow(QMainWindow):
             self._file_hint.setText(
                 f"{icon}  {p.name}  ·  {n} files  ·  Tell {self._assistant_name} "
                 f"what to change in it")
+            self._file_hint.show()
             self._log.append_log(f"FOLDER: {p.name} ({n} files) loaded")
             if self.on_text_command:
                 msg = (
@@ -2294,6 +2655,7 @@ class MainWindow(QMainWindow):
             return
         size = _fmt_size(p.stat().st_size)
         self._file_hint.setText(f"{icon}  {p.name}  ·  {size}  ·  Tell {self._assistant_name} what to do with it")
+        self._file_hint.show()
         self._log.append_log(f"FILE: {p.name} ({size}) loaded")
         if self.on_text_command:
             msg = (
@@ -2505,26 +2867,17 @@ class MainWindow(QMainWindow):
             "while you are not holding it." if ptt
             else "Hold a key to talk instead of streaming the mic continuously.")
 
-    def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
-        face = get_hud_style() == "face"
-        # Neither state is "off", so both read as active — this is a choice
-        # between two things, not a switch with a disabled side.
-        self._hud_btn.setText("🧑  HUD: ANIMATED FACE" if face
-                              else "◉  HUD: REACTOR CORE")
-        self._hud_btn.setStyleSheet(btn_css("choice"))
-        self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what JARVIS is "
-            "doing. Tap to switch to the reactor core."
-            if face else
-            "A 3-D reactor core that turns with the state and moves with your "
-            "voice. Tap to switch to the animated head.")
+    def _refresh_hud_mode_pills(self) -> None:
+        if not hasattr(self, "_hud_mode_btns"):
+            return
+        cur = getattr(self.hud, "hud_style", "orb")
+        for m, b in self._hud_mode_btns.items():
+            b.setChecked(m == cur)
 
-    def _toggle_hud_style(self):
-        """Swap the centrepiece. Both objects stay in memory, so the change is
-        instant and switching back costs nothing."""
-        from memory.config_manager import get_hud_style, save_hud_style
-        want = "core" if get_hud_style() == "face" else "face"
+    def _set_hud_style(self, want: str) -> None:
+        from memory.config_manager import save_hud_style
+        if want not in ("orb", "face", "core"):
+            want = "orb"
         save_hud_style(want)
         try:
             self.hud.hud_style = want
@@ -2532,9 +2885,29 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._refresh_hud_btn()
-        self._log.append_log(
-            "SYS: HUD switched to the animated face." if want == "face"
-            else "SYS: HUD switched to the reactor core.")
+        self._refresh_hud_mode_pills()
+        labels = {"orb": "AI orb", "face": "animated face", "core": "3-D reactor core"}
+        self._log.append_log(f"SYS: HUD switched to the {labels.get(want, want)}.")
+
+    def _refresh_hud_btn(self):
+        from memory.config_manager import get_hud_style
+        cur = get_hud_style()
+        labels = {
+            "orb": "✦  HUD: AI ORB",
+            "face": "🧑  HUD: ANIMATED FACE",
+            "core": "◉  HUD: REACTOR CORE",
+        }
+        self._hud_btn.setText(labels.get(cur, labels["orb"]))
+        self._hud_btn.setStyleSheet(btn_css("choice"))
+        self._hud_btn.setToolTip("Cycle centrepiece: AI Orb → Animated Face → 3-D Reactor Core.")
+        self._refresh_hud_mode_pills()
+
+    def _toggle_hud_style(self):
+        from memory.config_manager import get_hud_style
+        order = ("orb", "face", "core")
+        cur = get_hud_style()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "orb"
+        self._set_hud_style(nxt)
 
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,
@@ -2681,6 +3054,7 @@ class MainWindow(QMainWindow):
         self._assistant_name = FIXED_ASSISTANT_NAME
         display = self._assistant_name.upper()
         self.setWindowTitle(f"{display} — {APP_VERSION}")
+        self._profile_name_lbl.setText(display) if hasattr(self, "_profile_name_lbl") else None
         self._title_lbl.setText(display)
         self._title_lbl.setToolTip(self._subtitle(display))
         self._log._ai_name_lc = self._assistant_name.lower()
@@ -2918,6 +3292,8 @@ class MainWindow(QMainWindow):
         self.hud.speaking = (state == "SPEAKING")
         if hasattr(self, "_state_chip"):
             self._state_chip.set_state(state)
+        if hasattr(self, "_log") and hasattr(self._log, "set_thinking"):
+            self._log.set_thinking(state in ("THINKING", "PROCESSING"))
 
     def _check_config(self) -> bool:
         d = _read_full_config()

@@ -46,6 +46,11 @@ try:
 except Exception:      # pragma: no cover — the classic core still draws
     Reactor3D = None
 
+try:
+    from gui.orb import AIOrbRenderer
+except Exception:
+    AIOrbRenderer = None
+
 
 class HudCanvas(QWidget):
     def __init__(self, face_path: str, assistant_name: str = "F.R.I.D.A.Y", parent=None):
@@ -78,14 +83,20 @@ class HudCanvas(QWidget):
             except Exception:
                 self._reactor = None
 
-        # Which centrepiece to draw. Read once here and changed live by the
-        # settings toggle; the avatar object is kept either way so switching
-        # back is instant and costs no reload.
+        self._orb = None
+        if AIOrbRenderer is not None:
+            try:
+                self._orb = AIOrbRenderer()
+            except Exception:
+                self._orb = None
+
+        # Which centrepiece to draw: "orb" | "face" | "reactor"
         try:
             from memory.config_manager import get_hud_style
-            self.hud_style = get_hud_style()
+            hs = get_hud_style()
+            self.hud_style = hs if hs in ("orb", "face", "reactor") else "orb"
         except Exception:
-            self.hud_style = "face"
+            self.hud_style = "orb"
         self._core_phase = 0.0
 
         self._tick       = 0
@@ -200,91 +211,56 @@ class HudCanvas(QWidget):
             self._live_amp = lv
 
     def _make_grid(self, W: int, H: int) -> QPixmap:
-        """Pre-render the static backdrop — atmosphere, workshop floor, bokeh
-        and the screen frame — once per size and theme, so paintEvent blits one
-        pixmap instead of redrawing a scene every frame.
-
-        The floor is a perspective grid receding to a horizon with two rows of
-        lights along it, after the workshop the HUD is modelled on; the bokeh
-        are out-of-focus lights, mostly cool with a few warm. The layout is
-        seeded, so it is the same scene on every launch."""
+        """Deep black-navy nebula backdrop with subtle cyan & purple glow."""
         W, H = max(1, W), max(1, H)
         pm = QPixmap(W, H)
         pm.fill(qcol(C.BG))
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        cx = W / 2
+        cx, cy = W / 2, H * 0.48
 
-        g = QRadialGradient(cx, H * 0.42, max(W, H) * 0.62)
-        g.setColorAt(0.0, blend(C.PRI, 0.10))
-        g.setColorAt(0.55, blend(C.PRI, 0.035))
-        g.setColorAt(1.0, qcol(C.BG))
-        p.fillRect(QRectF(0, 0, W, H), QBrush(g))
+        # Dual neon radial nebula (cyan left-center, purple right-bottom)
+        g1 = QRadialGradient(cx - W * 0.14, cy - H * 0.12, max(W, H) * 0.62)
+        g1.setColorAt(0.0, with_alpha(C.PRI, 0.16))
+        g1.setColorAt(0.55, with_alpha(C.PRI, 0.04))
+        g1.setColorAt(1.0, with_alpha(C.BG, 0.0))
+        p.fillRect(QRectF(0, 0, W, H), QBrush(g1))
 
-        hy, vy = H * 0.70, H * 0.52
-        p.save()
-        p.setClipRect(QRectF(0, hy, W, H - hy))
-        for i in range(-14, 15):
-            x = cx + i * W * 0.11
-            p.setPen(QPen(blend(C.PRI, 0.10 * (1 - abs(i) / 16)), 1))
-            p.drawLine(QLineF(cx + (x - cx) * 0.05, vy, x, H))
-        y, step = hy, 5.0
-        while y < H:
-            k = (y - hy) / max(1.0, H - hy)
-            p.setPen(QPen(blend(C.PRI, 0.03 + 0.09 * k), 1))
-            p.drawLine(QLineF(0, y, W, y))
-            y += step
-            step *= 1.28
-        p.setPen(Qt.PenStyle.NoPen)
-        for side in (-1, 1):
-            for j in range(3, 12):
-                t = j / 11
-                x = cx + side * (W * 0.16 + t * t * W * 0.26)
-                yy = hy + (H - hy) * t * t
-                rr = (0.6 + 1.4 * t) * 3
-                gg = QRadialGradient(x, yy, rr)
-                gg.setColorAt(0.0, with_alpha(C.WHITE, 0.30 * (0.3 + t)))
-                gg.setColorAt(0.35, with_alpha(C.PRI, 0.12 * (0.3 + t)))
-                gg.setColorAt(1.0, with_alpha(C.PRI, 0.0))
-                p.setBrush(QBrush(gg))
-                p.drawEllipse(QPointF(x, yy), rr, rr)
-        p.restore()
+        g2 = QRadialGradient(cx + W * 0.18, cy + H * 0.16, max(W, H) * 0.58)
+        g2.setColorAt(0.0, with_alpha(C.PURPLE, 0.15))
+        g2.setColorAt(0.52, with_alpha(C.PURPLE, 0.04))
+        g2.setColorAt(1.0, with_alpha(C.BG, 0.0))
+        p.fillRect(QRectF(0, 0, W, H), QBrush(g2))
 
-        lg = QLinearGradient(0, 0, W, 0)
-        lg.setColorAt(0.0, with_alpha(C.PRI, 0.0))
-        lg.setColorAt(0.5, with_alpha(C.PRI, 0.35))
-        lg.setColorAt(1.0, with_alpha(C.PRI, 0.0))
-        p.setPen(QPen(QBrush(lg), 1))
-        p.drawLine(QLineF(0, hy, W, hy))
+        # Very subtle dot matrix grid for depth without clutter
+        step = 34
+        p.setPen(QPen(with_alpha(C.PRI, 0.08), 1.2))
+        for gx in range(step // 2, W, step):
+            for gy in range(step // 2, H, step):
+                p.drawPoint(gx, gy)
 
+        # Ambient bokeh motes
         rnd = random.Random(57)
         p.setPen(Qt.PenStyle.NoPen)
-        for _ in range(int(W * H / 9000)):
-            x, yy = rnd.uniform(0, W), rnd.uniform(0, H * 0.72)
-            rr = rnd.uniform(0.8, 3.2) * 3
-            warm = rnd.random() < 0.12
-            c = C.ACC2 if warm else (C.WHITE if rnd.random() < 0.3 else C.PRI)
-            a = rnd.uniform(0.08, 0.40)
+        for _ in range(max(12, int(W * H / 16000))):
+            x, yy = rnd.uniform(0, W), rnd.uniform(0, H)
+            rr = rnd.uniform(1.5, 4.5) * 2.5
+            c = C.PURPLE if rnd.random() < 0.45 else (C.WHITE if rnd.random() < 0.2 else C.PRI)
+            a = rnd.uniform(0.06, 0.24)
             gg = QRadialGradient(x, yy, rr)
             gg.setColorAt(0.0, with_alpha(c, a))
             gg.setColorAt(1.0, with_alpha(c, 0.0))
             p.setBrush(QBrush(gg))
             p.drawEllipse(QPointF(x, yy), rr, rr)
 
-        # the screen's edge: a thin chamfered frame with lit corners
-        m, cut, arm = 6, 16, 46
+        # Soft rounded glass border frame
+        frame = QLinearGradient(0, 0, W, H)
+        frame.setColorAt(0.0, with_alpha(C.PRI, 0.38))
+        frame.setColorAt(0.5, with_alpha(C.BORDER_B, 0.32))
+        frame.setColorAt(1.0, with_alpha(C.PURPLE, 0.36))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(blend(C.PRI, 0.20), 1))
-        p.drawPolygon(chamfer(QRectF(m, m, W - 2 * m, H - 2 * m), cut, ("tl", "tr", "br", "bl")))
-        p.setPen(QPen(blend(C.PRI, 0.9), 1.8))
-        for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-            x0 = m if sx > 0 else W - m
-            y0 = m if sy > 0 else H - m
-            p.drawLine(QLineF(x0, y0 + sy * (cut + arm), x0, y0 + sy * cut))
-            p.drawLine(QLineF(x0, y0 + sy * cut, x0 + sx * cut, y0))
-        p.setFont(px_font(10, QFont.Weight.DemiBold, spacing=2.2))
-        p.setPen(QPen(blend(C.PRI, 0.55)))
-        p.drawText(QRectF(m + 24, m + 8, 260, 16), Qt.AlignmentFlag.AlignVCenter, "VOICE INTERFACE")
+        p.setPen(QPen(QBrush(frame), 1.0))
+        p.drawRoundedRect(QRectF(1.0, 1.0, W - 2.0, H - 2.0), 14, 14)
         p.end()
         return pm
 
@@ -336,7 +312,9 @@ class HudCanvas(QWidget):
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self._orb is not None and self.hud_style == "orb":
+            self._orb.step(dt, self.state, self.speaking, self.muted, amp)
+        elif self._avatar is not None and self.hud_style == "face":
             self._avatar.step(dt, amp, speaking=self.speaking,
                               muted=self.muted, state=self.state,
                               v_open=v_open, v_wide=v_wide or 0.0,
@@ -606,11 +584,27 @@ class HudCanvas(QWidget):
         fw = min(W, H)
         # The state line and the waveform take the bottom of the canvas; the
         # centrepiece gets the band above them, at any window size.
-        sy = min(cy + fw * 0.38, H - 74.0)
+        sy = min(cy + fw * 0.36, H - 82.0)
         band_t = 30.0
         band_h = max(60.0, sy - 14.0 - band_t)
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self._orb is not None and self.hud_style == "orb":
+            r_orb = min(W * 0.28, band_h * 0.34)
+            orb_cy = band_t + band_h * 0.50
+            if self.muted:
+                c1, c2 = qcol(C.MUTED_C), qcol(C.PURPLE_DIM)
+            elif self.speaking:
+                c1, c2 = qcol(C.PRI), qcol(C.ACC)
+            elif self.state in ("THINKING", "PROCESSING"):
+                c1, c2 = qcol(C.PURPLE), qcol(C.ACC2)
+            elif self.state == "LISTENING":
+                c1, c2 = qcol(C.GREEN), qcol(C.PRI)
+            else:
+                c1, c2 = qcol(C.PRI), qcol(C.PURPLE)
+            self._orb.paint(p, cx, orb_cy, r_orb, c1, c2, qcol(C.WHITE),
+                            self._amp_disp, self.state, self.speaking, self.muted,
+                            self._assistant_name or "")
+        elif self._avatar is not None and self.hud_style == "face":
             r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:
@@ -624,7 +618,7 @@ class HudCanvas(QWidget):
                 elif self.state == "LISTENING":
                     acc = qcol(C.GREEN)
                 else:
-                    acc = qcol(C.PRI)
+                    acc = qcol(C.PURPLE)
             self._avatar.paint(p, cx, head_cy, r_head, main, acc, qcol(C.BG))
         elif self._reactor is not None:
             ext = Reactor3D.TOP + Reactor3D.BOTTOM
@@ -660,28 +654,31 @@ class HudCanvas(QWidget):
             p.setPen(QPen(QBrush(lg), 1))
             p.drawLine(QLineF(x0, sy + 11, x0 + sgn * rule, sy + 11))
 
-        # waveform — the real audio level (the mic while listening, the voice
-        # while speaking), mirrored below its baseline like a reflection
-        wy = sy + 50
-        N = 48
-        span = min(W * 0.60, 420.0)
+        # waveform — dual-tone cyan→purple audio visualizer
+        wy = sy + 46
+        N = 44
+        span = min(W * 0.56, 380.0)
         bw = span / N
         amp = self._amp_disp
         mid = (N - 1) / 2.0
         wx0 = cx - span / 2
         for i in range(N):
             if self.muted:
-                hgt, c = 1.5, qcol(C.MUTED_C)
+                hgt, c = 2.0, qcol(C.MUTED_C)
             else:
-                env = (1.0 - abs(i - mid) / mid) ** 0.7      # centre-weighted hump
-                shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
-                idle = 2.0 + 1.5 * math.sin(self._tick * 0.09 + i * 0.6)
-                hgt = max(1.5, min(24.0, idle + amp * 22.0 * env * shimmer))
-                c = (blend(col, 0.35 + 0.65 * env) if amp > 0.05
-                     else blend(C.PRI, 0.28 + 0.2 * env))
+                env = (1.0 - abs(i - mid) / mid) ** 0.72
+                shimmer = 0.52 + 0.48 * math.sin(self._tick * 0.20 + i * 0.65)
+                idle = 2.5 + 1.8 * math.sin(self._tick * 0.10 + i * 0.55)
+                hgt = max(2.0, min(18.0, idle + amp * 16.0 * env * shimmer))
+                c = qcol(C.PRI) if i % 2 == 0 else qcol(C.PURPLE)
+                if amp > 0.05:
+                    c = blend(col if i % 3 == 0 else c, 0.55 + 0.45 * env)
+                else:
+                    c = blend(c, 0.35 + 0.25 * env)
             x = wx0 + i * bw
-            w = max(1.5, bw - 2.0)
-            p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
-            p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.30))
+            w = max(2.0, bw - 2.4)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(c))
+            p.drawRoundedRect(QRectF(x, wy - hgt, w, hgt * 2.0), w / 2, w / 2)
 
         p.end()   # end deterministically so the backing store never flushes an active painter

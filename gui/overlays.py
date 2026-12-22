@@ -286,7 +286,7 @@ class CustomizeOverlay(QWidget):
     """Floating overlay — change assistant name, user name, UI colour and voice."""
 
     saved = pyqtSignal(str, str, str, str)   # assistant_name, user_name, ui_color, voice
-    _OW, _OH = 400, 588
+    _OW, _OH = 416, 624
 
     def __init__(self, assistant_name="FRIDAY", user_name="",
                  ui_color=DEFAULT_UI_COLOR, voice="", parent=None):
@@ -387,6 +387,24 @@ class CustomizeOverlay(QWidget):
         self._initial_color = (ui_color or DEFAULT_UI_COLOR).strip().lower()
         self._sel_color     = self._initial_color
         self.on_preview     = None   # callable(hex) — live preview; MainWindow wires it
+
+        from gui.theme import ACCENT_PRESETS
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        preset_row.addStretch()
+        for pname, phex in ACCENT_PRESETS:
+            sw = QPushButton()
+            sw.setFixedSize(22, 22)
+            sw.setCursor(Qt.CursorShape.PointingHandCursor)
+            sw.setToolTip(f"{pname} ({phex})")
+            sw.setStyleSheet(
+                f"QPushButton {{ background: {phex}; border: 1px solid {C.WHITE}; border-radius: 11px; }}"
+                f"QPushButton:hover {{ border: 2px solid {C.WHITE}; }}"
+            )
+            sw.clicked.connect(lambda _=False, hx=phex: self._set_color(hx))
+            preset_row.addWidget(sw)
+        preset_row.addStretch()
+        lay.addLayout(preset_row)
 
         self._wheel = HueWheel(self._sel_color)
         wheel_row = QHBoxLayout()

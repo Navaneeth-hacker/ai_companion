@@ -423,7 +423,7 @@ class _DropCanvas(QWidget):
         pen = QPen(edge, 1, Qt.PenStyle.SolidLine if z._current_file else Qt.PenStyle.DashLine)
         pen.setDashOffset(z._dash_offset)
         p.setPen(pen)
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 7))
+        p.drawRoundedRect(QRectF(0.75, 0.75, W - 1.5, H - 1.5), 10, 10)
 
         if z._current_file:
             self._paint_file(p, W, H)
@@ -621,40 +621,50 @@ class HoloPanel(QWidget):
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
-        cut = 11
-        g = QLinearGradient(0, 0, 0, H)
-        g.setColorAt(0.0, blend(C.PRI, 0.085))
-        g.setColorAt(0.18, blend(C.PRI, 0.045))
-        g.setColorAt(1.0, blend(C.PRI, 0.025))
+        rad = 14
+        rect = QRectF(0.75, 0.75, W - 1.5, H - 1.5)
+        g = QLinearGradient(0, 0, W, H)
+        g.setColorAt(0.0, with_alpha(C.PANEL2, 0.88))
+        g.setColorAt(0.55, with_alpha(C.PANEL, 0.82))
+        g.setColorAt(1.0, with_alpha(C.PURPLE_GHO, 0.58))
         p.setBrush(QBrush(g))
-        p.setPen(QPen(blend(C.PRI, 0.24), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), cut))
-        # lit edges: the two chamfers and a short run along from each
-        p.setPen(QPen(blend(C.PRI, 0.85), 1.6))
-        p.drawLine(QLineF(0.5, cut + 0.5, cut + 0.5, 0.5))
-        p.drawLine(QLineF(cut + 0.5, 0.5, cut + 44, 0.5))
-        p.drawLine(QLineF(W - 0.5, H - cut - 0.5, W - cut - 0.5, H - 0.5))
-        p.drawLine(QLineF(W - cut - 0.5, H - 0.5, W - cut - 34, H - 0.5))
+        border_g = QLinearGradient(0, 0, W, H)
+        border_g.setColorAt(0.0, with_alpha(C.PRI, 0.42))
+        border_g.setColorAt(0.5, with_alpha(C.BORDER_B, 0.45))
+        border_g.setColorAt(1.0, with_alpha(C.PURPLE, 0.36))
+        p.setPen(QPen(QBrush(border_g), 1.0))
+        p.drawRoundedRect(rect, rad, rad)
+        # subtle glass top sheen
+        sheen = QLinearGradient(14, 0, W - 14, 0)
+        sheen.setColorAt(0.0, with_alpha(C.PRI, 0.0))
+        sheen.setColorAt(0.35, with_alpha(C.PRI, 0.55))
+        sheen.setColorAt(0.65, with_alpha(C.PURPLE, 0.45))
+        sheen.setColorAt(1.0, with_alpha(C.PURPLE, 0.0))
+        p.setPen(QPen(QBrush(sheen), 1.2))
+        p.drawLine(QLineF(14, 1.0, W - 14, 1.0))
         if self._title:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(qcol(C.ACC)))
-            p.drawRect(QRectF(12, 11, 3, 10))
+            dot_g = QLinearGradient(12, 10, 15, 22)
+            dot_g.setColorAt(0.0, qcol(C.PRI))
+            dot_g.setColorAt(1.0, qcol(C.PURPLE))
+            p.setBrush(QBrush(dot_g))
+            p.drawRoundedRect(QRectF(12, 10, 3.5, 12), 2, 2)
             right = self._header_right()
             code_w = 0.0
             if self._code:
                 p.setFont(px_font(10, mono=True))
                 code_w = p.fontMetrics().horizontalAdvance(self._code) + 8
-                p.setPen(QPen(blend(C.PRI, 0.5)))
+                p.setPen(QPen(blend(C.PRI, 0.65)))
                 p.drawText(QRectF(right - code_w, 6, code_w, 20),
                            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._code)
-            p.setFont(px_font(11, QFont.Weight.DemiBold, spacing=1.8))
-            p.setPen(QPen(qcol(C.PRI)))
+            p.setFont(px_font(10.5, QFont.Weight.DemiBold, spacing=1.6))
+            p.setPen(QPen(qcol(C.WHITE)))
             room = max(10.0, right - code_w - 26)
-            p.drawText(QRectF(21, 6, room, 20), Qt.AlignmentFlag.AlignVCenter,
+            p.drawText(QRectF(22, 6, room, 20), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, int(room)))
             lg = QLinearGradient(12, 0, W - 12, 0)
-            lg.setColorAt(0.0, with_alpha(C.PRI, 0.55))
-            lg.setColorAt(0.6, with_alpha(C.PRI, 0.12))
+            lg.setColorAt(0.0, with_alpha(C.PRI, 0.38))
+            lg.setColorAt(0.6, with_alpha(C.PURPLE, 0.18))
             lg.setColorAt(1.0, with_alpha(C.PRI, 0.0))
             p.setPen(QPen(QBrush(lg), 1))
             p.drawLine(QLineF(12, self.HEADER, W - 12, self.HEADER))
@@ -892,6 +902,31 @@ def paint_icon(p: QPainter, kind: str, r: QRectF, col: QColor) -> None:
                                  QPointF(cx, cy - s * 0.7), QPointF(cx, cy + s * 0.7),
                                  QPointF(cx - s * 0.4, cy + s * 0.3), QPointF(cx - s * 0.8, cy + s * 0.3)]))
         p.drawArc(QRectF(cx - s * 0.3, cy - s * 0.5, s * 0.8, s * 1.0), -60 * 16, 120 * 16)
+    elif kind == "attach":
+        path = QPainterPath()
+        path.moveTo(cx - s * 0.2, cy + s * 0.55)
+        path.lineTo(cx + s * 0.45, cy - s * 0.1)
+        path.arcTo(QRectF(cx - s * 0.1, cy - s * 0.65, s * 0.7, s * 0.7), -45, 180)
+        path.lineTo(cx - s * 0.5, cy + s * 0.25)
+        path.arcTo(QRectF(cx - s * 0.75, cy - s * 0.05, s * 0.5, s * 0.5), 135, 180)
+        path.lineTo(cx + s * 0.15, cy - s * 0.15)
+        p.drawPath(path)
+    elif kind == "image":
+        p.drawRoundedRect(QRectF(cx - s * 0.72, cy - s * 0.56, s * 1.44, s * 1.12), 2.5, 2.5)
+        p.drawEllipse(QPointF(cx - s * 0.30, cy - s * 0.18), s * 0.14, s * 0.14)
+        p.drawPolygon(QPolygonF([
+            QPointF(cx - s * 0.55, cy + s * 0.42),
+            QPointF(cx - s * 0.05, cy - s * 0.05),
+            QPointF(cx + s * 0.22, cy + s * 0.22),
+            QPointF(cx + s * 0.45, cy + s * 0.02),
+            QPointF(cx + s * 0.60, cy + s * 0.42),
+        ]))
+    elif kind == "orb":
+        p.drawEllipse(QPointF(cx, cy), s * 0.42, s * 0.42)
+        p.drawEllipse(QRectF(cx - s * 0.85, cy - s * 0.32, s * 1.7, s * 0.64))
+    elif kind == "menu":
+        for dy in (-0.48, 0.0, 0.48):
+            p.drawLine(QLineF(cx - s * 0.62, cy + s * dy, cx + s * 0.62, cy + s * dy))
 
 
 class IconButton(QPushButton):
@@ -948,9 +983,9 @@ class IconButton(QPushButton):
         if not self.isEnabled():
             col = qcol(C.TEXT_DIM)
         hot = self.underMouse() or self.isChecked() or self.isDown()
-        p.setBrush(QBrush(blend(col, 0.20 if self.isDown() else 0.15 if hot else 0.06)))
-        p.setPen(QPen(blend(col, 0.8 if hot else 0.42), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 6))
+        p.setBrush(QBrush(blend(col, 0.26 if self.isDown() else 0.18 if hot else 0.08)))
+        p.setPen(QPen(blend(col, 0.88 if hot else 0.40), 1))
+        p.drawRoundedRect(QRectF(0.75, 0.75, W - 1.5, H - 1.5), 9, 9)
         if self._compact:
             paint_icon(p, self._kind, QRectF(W * 0.26, H * 0.26, W * 0.48, H * 0.48), col)
         else:
@@ -1020,9 +1055,9 @@ class StateChip(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
         col = qcol(getattr(C, self._COLOURS.get(self._state, "PRI")))
-        p.setBrush(QBrush(blend(col, 0.10)))
-        p.setPen(QPen(blend(col, 0.55), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 9, ("tl", "tr", "br", "bl")))
+        p.setBrush(QBrush(blend(col, 0.14)))
+        p.setPen(QPen(blend(col, 0.65), 1))
+        p.drawRoundedRect(QRectF(0.75, 0.75, W - 1.5, H - 1.5), H / 2 - 1, H / 2 - 1)
         g = QRadialGradient(22, H / 2, 10)
         g.setColorAt(0, with_alpha(col, 0.9))
         g.setColorAt(1, with_alpha(col, 0.0))
@@ -1052,13 +1087,12 @@ class HeaderBar(QWidget):
         g.setColorAt(1, qcol(C.BG))
         p.fillRect(self.rect(), QBrush(g))
         lg = QLinearGradient(0, 0, W, 0)
-        lg.setColorAt(0.0, with_alpha(C.PRI, 0.05))
-        lg.setColorAt(0.5, with_alpha(C.PRI, 0.9))
-        lg.setColorAt(1.0, with_alpha(C.PRI, 0.05))
-        p.setPen(QPen(QBrush(lg), 1))
+        lg.setColorAt(0.0, with_alpha(C.PRI, 0.10))
+        lg.setColorAt(0.35, with_alpha(C.PRI, 0.78))
+        lg.setColorAt(0.65, with_alpha(C.PURPLE, 0.78))
+        lg.setColorAt(1.0, with_alpha(C.PURPLE, 0.10))
+        p.setPen(QPen(QBrush(lg), 1.4))
         p.drawLine(QLineF(0, H - 1.5, W, H - 1.5))
-        p.setPen(QPen(qcol(C.PRI), 2))
-        p.drawLine(QLineF(W / 2 - 70, H - 1.5, W / 2 + 70, H - 1.5))
         p.end()
 
 
@@ -1119,11 +1153,11 @@ def _pal(colour):
 
 
 class CommandFrame(QWidget):
-    """The frame the command line sits in; it lights up while the line has focus."""
+    """The rounded glass frame the input bar sits in; glows cyan→purple on focus."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(40)
+        self.setMinimumHeight(46)
         app = QApplication.instance()
         if app is not None:
             app.focusChanged.connect(self._on_focus)
@@ -1131,7 +1165,7 @@ class CommandFrame(QWidget):
     def _on_focus(self, *_a):
         try:
             self.update()
-        except RuntimeError:        # the C++ object is already gone at shutdown
+        except RuntimeError:
             pass
 
     def paintEvent(self, _):
@@ -1142,9 +1176,15 @@ class CommandFrame(QWidget):
         W, H = self.width(), self.height()
         fw = QApplication.focusWidget()
         focus = fw is not None and self.isAncestorOf(fw)
-        p.setBrush(QBrush(blend(C.PRI, 0.10 if focus else 0.06)))
-        p.setPen(QPen(blend(C.PRI, 0.95 if focus else 0.5), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 8))
+        g = QLinearGradient(0, 0, W, H)
+        g.setColorAt(0.0, with_alpha(C.PANEL2, 0.94))
+        g.setColorAt(1.0, with_alpha(C.PURPLE_GHO, 0.60 if focus else 0.36))
+        p.setBrush(QBrush(g))
+        bg = QLinearGradient(0, 0, W, 0)
+        bg.setColorAt(0.0, with_alpha(C.PRI, 0.95 if focus else 0.52))
+        bg.setColorAt(1.0, with_alpha(C.PURPLE, 0.90 if focus else 0.45))
+        p.setPen(QPen(QBrush(bg), 1.4 if focus else 1.0))
+        p.drawRoundedRect(QRectF(1.0, 1.0, W - 2.0, H - 2.0), 14, 14)
         p.end()
 
 

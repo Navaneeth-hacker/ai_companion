@@ -23,7 +23,9 @@ FRIDAY runs as a single desktop application combining a live voice session with 
 | Area | Features |
 |---|---|
 | **Voice & Conversation** | Gemini Live streaming, push-to-talk (**Ctrl+Space**), optional local wake word (`openwakeword`), self-echo guard, sliding-window session continuity, hybrid voice + text input |
-| **HUD & Visuals** | Glass-panel command center (`gui/`), live CPU/RAM/GPU/network gauges, network sparkline, transcript-style log, 3D software-rendered reactor core, holographic avatar with viseme lip-sync, live theme colors, and in-HUD video playback |
+| **HUD & Visuals** | Dark navy glassmorphism command center (`gui/`) with neon cyan & purple accents, live CPU/RAM/GPU/network gauges, network sparkline, animated **AI Orb** (with orbiting particles & voice-reactive rings), holographic avatar with viseme lip-sync, 3D reactor core (`ORB` / `FACE` / `CORE` switcher), live theme accent presets, and in-HUD video playback |
+| **Chat Workspace** | Modern rounded chat bubbles, Markdown & code syntax highlighting, Copy & Retry/Regenerate buttons, animated typing indicator, auto-scroll, `CHAT` / `ACTIVITY LOG` toggle, local conversation history (`memory/chats.json`), and file/image attachment bar |
+| **Sidebars & Personalities** | Left sidebar with companion profile, New Conversation (`Ctrl+N`), Chat History, Personal Notes (`memory/notes.json`), Tasks & Routines, Memory & Settings; right sidebar with AI Status, 6-mode Personality switcher (`Friendly`, `Professional`, `Study Partner`, `Creative`, `Strategic`, `Custom`), Active Memory preview, Telemetry, Voice Controls, and Quick Actions |
 | **Alternative Engines** | Optional `providers/` stack: **Whisper** (`faster-whisper` on CPU or API), any **OpenAI-compatible `/v1/chat/completions` endpoint** (Ollama, LM Studio, llama.cpp, vLLM, OpenAI, Groq, DeepSeek, Mistral, xAI, OpenRouter), and **Piper** / **System TTS** / **ElevenLabs** |
 | **Background Tasks** | Checkpointed step-by-step execution, resume after restart, time/step budgets, pause on quota exhaustion, voice steering/cancellation, and Markdown reports written to `reports/` |
 | **Deep Research** | Structured `PLAN → INVESTIGATE → REVIEW → WRITE → VERIFY` workflow (`agents/researcher.md`) with quotes checked directly against saved page text in code |
@@ -231,15 +233,19 @@ ai_companion/
 │   ├── server.py             # FastAPI + uvicorn remote phone dashboard
 │   └── static/               # login.html, app.html, crypto-js.min.js
 ├── gui/
-│   ├── window.py             # MainWindow layout, drawers & content panel
-│   ├── hud.py                # Center canvas (reactor / avatar / waveform)
+│   ├── window.py             # MainWindow 3-column workspace, sidebars, drawers & content panel
+│   ├── hud.py                # Center canvas (AI orb / avatar / reactor / equalizer)
+│   ├── orb.py                # Animated neon cyan + purple AI companion orb
 │   ├── reactor.py            # 3D software-rendered reactor core
-│   ├── widgets.py            # Glass panels, gauges, sparkline, log & task/routine rows
-│   ├── overlays.py           # Setup, customize, memory, plugins & audio overlays
+│   ├── chat.py               # Glassmorphism chat bubbles, Markdown, syntax highlight, copy/retry
+│   ├── sidebar_panels.py     # Personal notes CRUD, 6-mode personality panel & active memory card
+│   ├── store.py              # Local atomic JSON storage for chats, notes & personality presets
+│   ├── widgets.py            # Glass panels, gauges, sparkline, task/routine rows & icons
+│   ├── overlays.py           # Setup, customize (accent presets + wheel), memory, plugins & audio
 │   ├── providers_panel.py    # ENGINE & PROVIDERS configuration panel
 │   ├── metrics.py            # System telemetry readers
-│   ├── style.py              # Fonts, chamfers & button styles
-│   └── theme.py              # Color palette & constants (FRIDAY / NEURAL CORE)
+│   ├── style.py              # Fonts, glassmorphism button/input/scroll styles
+│   └── theme.py              # Dark navy + cyan + purple palette & live re-theme engine
 ├── memory/
 │   ├── config_manager.py     # Safe atomic access to config/api_keys.json
 │   └── memory_manager.py     # Persistent memory store & recall index
@@ -283,6 +289,8 @@ Runtime files and secrets are excluded by [.gitignore](.gitignore):
 | `config/certs/` | Locally generated TLS certificate & key for optional dashboard HTTPS |
 | `config/whatsapp_web/` | Linked WhatsApp session data (if used) |
 | `memory/long_term.json` | Persistent facts & session summaries |
+| `memory/chats.json` | Saved conversation history |
+| `memory/notes.json` | Personal notes |
 | `memory/routines.json` | Configured routines and quiet hours |
 | `memory/tasks/` | Background task checkpoints and saved pages |
 | `reports/` | Generated Markdown reports |
